@@ -31,7 +31,9 @@ from osipy.common.backend.array_module import (
     ignore_fp_errors,
     to_numpy,
 )
+from osipy.common.config import MethodConfig
 from osipy.common.exceptions import DataValidationError
+from osipy.common.fitting import DEFAULT_FITTER, FITTERS, BaseFitter
 
 if TYPE_CHECKING:
     import numpy as np
@@ -189,6 +191,7 @@ def gamma_variate_fit(
     concentration: "NDArray[np.floating[Any]]",
     time: "NDArray[np.floating[Any]]",
     baseline_end: int | None = None,
+    fitter: str | MethodConfig | BaseFitter = DEFAULT_FITTER,
 ) -> tuple["NDArray[np.floating[Any]]", dict[str, float]]:
     """Fit gamma-variate function for recirculation removal.
 
@@ -209,6 +212,10 @@ def gamma_variate_fit(
         Time points in seconds.
     baseline_end : int | None
         Index of baseline end. If None, auto-detected.
+    fitter : str | MethodConfig | BaseFitter
+        Fitter from the ``FITTERS`` registry: a registered name, a fitter
+        config with its options, or a fitter instance. The default is the
+        Levenberg-Marquardt fitter with its default options.
 
     Returns
     -------
@@ -223,12 +230,15 @@ def gamma_variate_fit(
     Examples
     --------
     >>> import numpy as np
+    >>> from osipy.common.fitting import LMFitterConfig
     >>> from osipy.dsc import gamma_variate_fit
     >>> time = np.arange(60) * 1.5  # seconds
     >>> concentration = np.random.rand(60) * 5
     >>> first_pass, params = gamma_variate_fit(concentration, time)
+    >>> first_pass, params = gamma_variate_fit(
+    ...     concentration, time, fitter=LMFitterConfig(max_iterations=200)
+    ... )
     """
-    from osipy.common.fitting.least_squares import LevenbergMarquardtFitter
     from osipy.dsc.concentration.gamma_model import BoundGammaVariateModel
 
     xp = get_array_module(concentration, time)
@@ -244,15 +254,19 @@ def gamma_variate_fit(
     # Find peak time for bounds
     peak_idx = int(to_numpy(xp.argmax(concentration)))
     peak_time = float(to_numpy(time[peak_idx]))
+    selected_fitter = (
+        fitter if isinstance(fitter, BaseFitter) else FITTERS.create(fitter)
+    )
 
     try:
         # Create bound model and fit as single-voxel batch
         bound_model = BoundGammaVariateModel(time, peak_time=peak_time)
-        fitter = LevenbergMarquardtFitter()
 
         # Shape for batch: (n_time, 1)
         observed = concentration[:, xp.newaxis]
-        fitted_params, _r2, _converged = fitter.fit_batch(bound_model, observed)
+        fitted_params, _r2, _converged = selected_fitter.fit_batch(
+            bound_model, observed
+        )
 
         param_names = bound_model.parameters
         k_fit = float(to_numpy(fitted_params[param_names.index("k"), 0]))

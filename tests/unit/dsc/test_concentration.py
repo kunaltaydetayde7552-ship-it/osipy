@@ -4,8 +4,10 @@ import numpy as np
 import pytest
 
 from osipy.common.exceptions import DataValidationError
+from osipy.common.fitting import LMFitterConfig
 from osipy.dsc.concentration import (
     delta_r2_to_concentration,
+    gamma_variate_fit,
     signal_to_delta_r2,
 )
 
@@ -101,3 +103,52 @@ class TestDeltaR2ToConcentration:
 
         assert concentration.shape == shape
         assert np.all(concentration >= 0)
+
+
+class TestGammaVariateFit:
+    """Tests for registry-configured gamma-variate fitting."""
+
+    @staticmethod
+    def _curve() -> tuple[np.ndarray, np.ndarray]:
+        time = np.linspace(0.0, 50.0, 101)
+        relative_time = np.maximum(time - 4.3, 0.0)
+        concentration = 2.7 * relative_time**2.4 * np.exp(
+            -relative_time / 5.8
+        ) + 0.03 * np.sin(time * 0.91)
+        return concentration, time
+
+    def test_explicit_config_preserves_default_fit(self) -> None:
+        """The default fitter config retains the existing default result."""
+        concentration, time = self._curve()
+
+        default_fit, default_params = gamma_variate_fit(concentration, time)
+        configured_fit, configured_params = gamma_variate_fit(
+            concentration, time, fitter=LMFitterConfig()
+        )
+
+        assert np.allclose(configured_fit, default_fit)
+        assert configured_params == default_params
+
+    def test_non_default_fitter_config_changes_fit(self) -> None:
+        """A caller's fitter options reach the gamma-variate fit."""
+        concentration, time = self._curve()
+
+        limited_fit, _ = gamma_variate_fit(
+            concentration,
+            time,
+            fitter=LMFitterConfig(max_iterations=1, tolerance=1e-6),
+        )
+        converged_fit, _ = gamma_variate_fit(
+            concentration,
+            time,
+            fitter=LMFitterConfig(max_iterations=120, tolerance=1e-8),
+        )
+
+        assert not np.allclose(limited_fit, converged_fit)
+
+    def test_unknown_fitter_is_not_hidden_as_fit_failure(self) -> None:
+        """A registry selection error is raised instead of returning fallback data."""
+        concentration, time = self._curve()
+
+        with pytest.raises(DataValidationError, match="Unknown fitter"):
+            gamma_variate_fit(concentration, time, fitter="missing_fitter")
